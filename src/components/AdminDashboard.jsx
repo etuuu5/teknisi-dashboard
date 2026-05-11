@@ -1,4 +1,5 @@
 import { useState, useMemo, useEffect } from "react";
+import { getJadwal, syncAllJobsToSheet } from "../services/googleSheets";
 
 const PEKERJAAN_OPTIONS = [
   "Treatment Bahan Baku",
@@ -39,12 +40,7 @@ const EMPTY_FORM = {
   status: "Selesai",
 };
 
-// Save ke localStorage
-const saveJobs = (jobs) => {
-  localStorage.setItem("teknisiJobs", JSON.stringify(jobs));
-};
-
-const loadJobs = () => {
+const loadLocalJobs = () => {
   const saved = localStorage.getItem("teknisiJobs");
   if (saved) {
     return JSON.parse(saved);
@@ -167,12 +163,46 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
   const [toast, setToast] = useState(null);
   const [nextId, setNextId] = useState(3);
   const [editId, setEditId] = useState(null);
+  const [loading, setLoading] = useState(true);
+
+  const loadJobsFromSheet = async () => {
+    setLoading(true);
+    try {
+      const data = await getJadwal();
+      if (data && data.length > 0) {
+        setJobs(data);
+        const maxId = Math.max(...data.map((j) => j.id), 0);
+        setNextId(maxId + 1);
+        localStorage.setItem("teknisiJobs", JSON.stringify(data));
+      } else {
+        const localData = loadLocalJobs();
+        setJobs(localData);
+        const maxId = Math.max(...localData.map((j) => j.id), 0);
+        setNextId(maxId + 1);
+      }
+    } catch (error) {
+      console.error("Error loading data:", error);
+      const localData = loadLocalJobs();
+      setJobs(localData);
+      const maxId = Math.max(...localData.map((j) => j.id), 0);
+      setNextId(maxId + 1);
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  const saveJobsToSheet = async (newJobs) => {
+    localStorage.setItem("teknisiJobs", JSON.stringify(newJobs));
+    setJobs(newJobs);
+    try {
+      await syncAllJobsToSheet(newJobs);
+    } catch (error) {
+      console.error("Gagal sync ke Google Sheet:", error);
+    }
+  };
 
   useEffect(() => {
-    const loadedJobs = loadJobs();
-    setJobs(loadedJobs);
-    const maxId = Math.max(...loadedJobs.map((j) => j.id), 0);
-    setNextId(maxId + 1);
+    loadJobsFromSheet();
   }, []);
 
   const stats = useMemo(
@@ -213,7 +243,7 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
     return Object.keys(e).length === 0;
   };
 
-  const handleSave = () => {
+  const handleSave = async () => {
     if (!validate()) return;
 
     let newJobs;
@@ -247,8 +277,7 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
       showToast("Data berhasil disimpan!");
     }
 
-    setJobs(newJobs);
-    saveJobs(newJobs);
+    await saveJobsToSheet(newJobs);
     setForm(EMPTY_FORM);
     setErrors({});
     setShowModal(false);
@@ -268,11 +297,10 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
     setShowModal(true);
   };
 
-  const handleDelete = () => {
+  const handleDelete = async () => {
     if (!deleteTarget) return;
     const newJobs = jobs.filter((j) => j.id !== deleteTarget.id);
-    setJobs(newJobs);
-    saveJobs(newJobs);
+    await saveJobsToSheet(newJobs);
     setDeleteTarget(null);
     showToast("Data berhasil dihapus!", "error");
   };
@@ -298,6 +326,19 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
     showToast("Anda telah logout", "info");
   };
 
+  if (loading) {
+    return (
+      <div
+        className="min-h-screen flex items-center justify-center"
+        style={{ backgroundColor: "#060b14" }}
+      >
+        <div className="text-white text-xl">
+          Loading data dari Google Sheet...
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div
       className="min-h-screen text-white p-4 md:p-8"
@@ -306,7 +347,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
         fontFamily: "'DM Sans', sans-serif",
       }}
     >
-      {/* Toast */}
       {toast && (
         <div
           className={`fixed bottom-6 right-6 z-[100] flex items-center gap-3 px-5 py-3.5 rounded-2xl shadow-2xl ${
@@ -329,7 +369,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
       )}
 
       <div className="max-w-7xl mx-auto space-y-6">
-        {/* Header */}
         <div className="flex flex-col md:flex-row md:items-start md:justify-between gap-4 pb-2">
           <div>
             <div className="flex items-center gap-3 mb-1">
@@ -455,7 +494,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
           </div>
         </div>
 
-        {/* Stats */}
         <div className="grid grid-cols-2 md:grid-cols-4 gap-3">
           {[
             {
@@ -507,7 +545,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
           ))}
         </div>
 
-        {/* Table */}
         <div
           className="rounded-3xl overflow-hidden"
           style={{
@@ -587,7 +624,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
                     return (
                       <tr
                         key={job.id}
-                        className="transition"
                         style={{
                           borderBottom: "1px solid rgba(255,255,255,0.04)",
                         }}
@@ -692,7 +728,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
         </div>
       </div>
 
-      {/* Add/Edit Modal */}
       <Modal show={showModal} onClose={() => setShowModal(false)}>
         <div className="flex items-center justify-between mb-5">
           <h2
@@ -784,9 +819,7 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
                     key={item}
                     type="button"
                     onClick={() => togglePekerjaan(item)}
-                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${
-                      active ? "text-indigo-300" : "text-slate-500"
-                    }`}
+                    className={`px-3 py-1.5 rounded-xl text-xs font-semibold transition ${active ? "text-indigo-300" : "text-slate-500"}`}
                     style={{
                       backgroundColor: active
                         ? "rgba(99,102,241,0.2)"
@@ -868,9 +901,7 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
                     key={s}
                     type="button"
                     onClick={() => setForm((p) => ({ ...p, status: s }))}
-                    className={`flex-1 py-2 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 ${
-                      active ? `${cfg.bg} ${cfg.text}` : "text-slate-600"
-                    }`}
+                    className={`flex-1 py-2 rounded-xl text-xs font-semibold transition flex items-center justify-center gap-1.5 ${active ? `${cfg.bg} ${cfg.text}` : "text-slate-600"}`}
                     style={{
                       backgroundColor: active
                         ? undefined
@@ -913,7 +944,6 @@ export default function AdminDashboard({ onLogout, switchToUser }) {
         </div>
       </Modal>
 
-      {/* Confirm Delete */}
       <ConfirmModal
         show={!!deleteTarget}
         jobInfo={deleteTarget}
